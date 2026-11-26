@@ -13,6 +13,7 @@ from quantro.cli import (
     handle_git_commit,
     handle_git_review,
     handle_slash_command,
+    parse_cli_args,
 )
 from quantro.config import config_manager
 from quantro.session.storage import Session, SessionStore
@@ -119,6 +120,26 @@ def test_handle_git_review_restores_role_on_exception(tmp_path: Path, monkeypatc
     except RuntimeError:
         pass
     assert engine.role == "build"
+
+
+def test_parse_cli_args_supports_cli_alias_and_direct_prompts():
+    a_empty = parse_cli_args([])
+    assert a_empty.subcommand is None and a_empty.prompt is None
+
+    a_cli = parse_cli_args(["cli"])
+    assert a_cli.subcommand == "cli" and a_cli.prompt is None
+
+    a_cli_flags = parse_cli_args(["cli", "-a", "omni", "-y"])
+    assert a_cli_flags.subcommand == "cli" and a_cli_flags.agent == "omni" and a_cli_flags.auto is True
+
+    a_root_before_cli = parse_cli_args(["-a", "review", "cli"])
+    assert a_root_before_cli.subcommand == "cli" and a_root_before_cli.agent == "review"
+
+    a_direct = parse_cli_args(["-c", "fix", "login", "bug"])
+    assert a_direct.subcommand is None and a_direct.cont is True and a_direct.prompt == "fix login bug"
+
+    a_run = parse_cli_args(["run", "hello", "world", "-y"])
+    assert a_run.subcommand == "run" and a_run.prompt == "hello world" and a_run.auto is True
 
 
 def test_cli_subprocess_smoke_commands():

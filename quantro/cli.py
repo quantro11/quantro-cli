@@ -475,21 +475,75 @@ def run_interactive_repl(session: Session, auto_approve: bool = False):
         ui.console.print("\n[dim]Quantro oturumu kaydedildi ve kapatıldı.[/dim]\n")
 
 
-def main():
+SUBCOMMANDS = {"cli", "run", "session", "models", "stats", "auth"}
+_VALUE_FLAGS = {"-s", "--session", "-a", "--agent", "-m", "--model", "-p", "--provider"}
+
+
+def _add_session_flags(p: argparse.ArgumentParser, suppress_defaults: bool = False) -> None:
+    d_none = argparse.SUPPRESS if suppress_defaults else None
+    d_false = argparse.SUPPRESS if suppress_defaults else False
+    p.add_argument("-c", "--continue", dest="cont", action="store_true", default=d_false, help="Continue the most recent session")
+    p.add_argument("-s", "--session", dest="session_id", default=d_none, help="Session ID to create or resume")
+    p.add_argument("-a", "--agent", choices=list(ROLE_DEFINITIONS.keys()), default=d_none, help="Agent role")
+    p.add_argument("-m", "--model", default=d_none, help="Override active model")
+    p.add_argument("-p", "--provider", choices=list(DEFAULT_PROVIDERS.keys()), default=d_none, help="Override active provider")
+    p.add_argument("-y", "--auto", action="store_true", default=d_false, help="Auto-approve tool permissions")
+
+
+def parse_cli_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+
+    # Detect whether the first positional token is a known subcommand or a direct prompt
+    first_pos: Optional[str] = None
+    idx = 0
+    while idx < len(raw_argv):
+        tok = raw_argv[idx]
+        if tok == "--":
+            if idx + 1 < len(raw_argv):
+                first_pos = raw_argv[idx + 1]
+            break
+        if tok in _VALUE_FLAGS:
+            idx += 2
+            continue
+        if tok.startswith("-"):
+            idx += 1
+            continue
+        first_pos = tok
+        break
+
+    if first_pos is not None and first_pos not in SUBCOMMANDS:
+        prompt_parser = argparse.ArgumentParser(
+            prog="quantro",
+            description="Quantro 2.0 — Autonomous Terminal Coding Agent (OpenCode 2.0 Architecture)",
+        )
+        _add_session_flags(prompt_parser)
+        prompt_parser.add_argument("-v", "--version", action="version", version=f"quantro {__version__}")
+        prompt_parser.add_argument("prompt", nargs="+", help="Direct prompt to execute")
+        parsed = prompt_parser.parse_args(raw_argv)
+        parsed.subcommand = None
+        parsed.prompt = " ".join(parsed.prompt)
+        return parsed
+
     parser = argparse.ArgumentParser(
         prog="quantro",
         description="Quantro 2.0 — Autonomous Terminal Coding Agent (OpenCode 2.0 Architecture)",
         formatter_class=argparse.RawDescriptionHelpFormatter
     )
+    _add_session_flags(parser)
+    parser.add_argument("-v", "--version", action="version", version=f"quantro {__version__}")
 
     subparsers = parser.add_subparsers(dest="subcommand", help="Subcommand to execute")
 
+    # Subcommand: cli (explicit alias to launch interactive REPL)
+    cli_parser = subparsers.add_parser("cli", help="Launch interactive terminal REPL")
+    _add_session_flags(cli_parser, suppress_defaults=True)
+
     # Subcommand: run
     run_parser = subparsers.add_parser("run", help="Run a prompt directly")
-    run_parser.add_argument("prompt", help="Prompt to execute")
-    run_parser.add_argument("-m", "--model", help="Override active model")
-    run_parser.add_argument("-a", "--agent", choices=list(ROLE_DEFINITIONS.keys()), help="Agent role (build, plan, review, test)")
-    run_parser.add_argument("-y", "--auto", action="store_true", help="Auto-approve shell commands")
+    run_parser.add_argument("prompt", nargs="+", help="Prompt to execute")
+    run_parser.add_argument("-m", "--model", default=argparse.SUPPRESS, help="Override active model")
+    run_parser.add_argument("-a", "--agent", choices=list(ROLE_DEFINITIONS.keys()), default=argparse.SUPPRESS, help="Agent role")
+    run_parser.add_argument("-y", "--auto", action="store_true", default=argparse.SUPPRESS, help="Auto-approve shell commands")
 
     # Subcommand: session
     session_parser = subparsers.add_parser("session", help="Manage sessions")
@@ -507,17 +561,16 @@ def main():
     auth_parser.add_argument("-p", "--provider", choices=list(DEFAULT_PROVIDERS.keys()), required=True)
     auth_parser.add_argument("-k", "--key", required=True, help="API Key")
 
-    # Root flags
-    parser.add_argument("prompt", nargs="?", help="Direct prompt to execute")
-    parser.add_argument("-c", "--continue", dest="cont", action="store_true", help="Continue the most recent session")
-    parser.add_argument("-s", "--session", dest="session_id", help="Session ID to create or resume")
-    parser.add_argument("-a", "--agent", choices=list(ROLE_DEFINITIONS.keys()), help="Agent role (build, plan, review, test)")
-    parser.add_argument("-m", "--model", help="Override active model")
-    parser.add_argument("-p", "--provider", choices=list(DEFAULT_PROVIDERS.keys()), help="Override active provider")
-    parser.add_argument("-y", "--auto", action="store_true", help="Auto-approve tool permissions")
-    parser.add_argument("-v", "--version", action="version", version=f"quantro {__version__}")
+    parsed = parser.parse_args(raw_argv)
+    if parsed.subcommand == "run" and isinstance(getattr(parsed, "prompt", None), list):
+        parsed.prompt = " ".join(parsed.prompt)
+    elif not hasattr(parsed, "prompt"):
+        parsed.prompt = None
+    return parsed
 
-    args = parser.parse_args()
+
+def main(argv: Optional[List[str]] = None):
+    args = parse_cli_args(argv)
 
     # Handle Subcommands
     if args.subcommand == "models":
