@@ -317,13 +317,18 @@ class ConfigManager:
 
     def is_free_model(self, model: str, provider: Optional[str] = None) -> bool:
         """Returns True if the model/provider combination is zero-cost."""
-        prov = provider or self.active_provider
-        if prov in ("free", "ollama"):
+        if provider in ("free", "ollama"):
             return True
         m_low = (model or "").lower()
-        if m_low.endswith(":free") or m_low.endswith("-free") or m_low in ("openrouter/free", "big-pickle", "openai-fast"):
+        if (
+            m_low.endswith(":free")
+            or m_low.endswith("-free")
+            or m_low in ("openrouter/free", "big-pickle", "openai-fast")
+        ):
             return True
-        return model in DEFAULT_PROVIDERS.get(prov, {}).get("free_models", [])
+        if provider is not None:
+            return model in DEFAULT_PROVIDERS.get(provider, {}).get("free_models", [])
+        return False
 
     def resolve_model_spec(self, spec: str) -> tuple[str, str]:
         """
