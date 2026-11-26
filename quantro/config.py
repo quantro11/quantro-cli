@@ -16,27 +16,141 @@ SESSIONS_DIR = CONFIG_DIR / "sessions"
 SKILLS_GLOBAL_DIR = CONFIG_DIR / "skills"
 
 DEFAULT_PROVIDERS = {
+    "free": {
+        "name": "Quantro Free (Keyless)",
+        "base_url": "https://text.pollinations.ai/openai",
+        "env_var": "POLLINATIONS_API_KEY",
+        "requires_api_key": False,
+        "is_free_tier": True,
+        "default_model": "openai-fast",
+        "free_models": [
+            "openai-fast",
+            "openai"
+        ],
+        "recommended_models": [
+            "openai-fast",
+            "openai"
+        ]
+    },
+    "ollama": {
+        "name": "Ollama Local (Keyless)",
+        "base_url": "http://localhost:11434/v1",
+        "env_var": "OLLAMA_API_KEY",
+        "requires_api_key": False,
+        "is_free_tier": True,
+        "default_model": "qwen2.5-coder:7b",
+        "free_models": [
+            "qwen2.5-coder:7b",
+            "deepseek-r1:8b",
+            "llama3.1:8b"
+        ],
+        "recommended_models": [
+            "qwen2.5-coder:7b",
+            "deepseek-r1:8b",
+            "llama3.1:8b"
+        ]
+    },
     "openrouter": {
-        "name": "OpenRouter",
+        "name": "OpenRouter (Free + Paid)",
         "base_url": "https://openrouter.ai/api/v1",
         "env_var": "OPENROUTER_API_KEY",
-        "default_model": "deepseek/deepseek-chat",
+        "requires_api_key": True,
+        "is_free_tier": True,
+        "default_model": "openrouter/free",
+        "free_models": [
+            "openrouter/free",
+            "google/gemma-4-31b-it:free",
+            "google/gemma-4-26b-a4b-it:free",
+            "nvidia/nemotron-3-ultra-550b-a55b:free",
+            "nvidia/nemotron-3.5-lightning:free",
+            "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+            "recursive/flint-v1.0:free"
+        ],
         "recommended_models": [
+            "openrouter/free",
+            "google/gemma-4-31b-it:free",
+            "nvidia/nemotron-3-ultra-550b-a55b:free",
+            "nvidia/nemotron-3.5-lightning:free",
             "deepseek/deepseek-chat",
             "anthropic/claude-3.5-sonnet",
             "openai/gpt-4o",
-            "google/gemini-2.5-pro",
-            "meta-llama/llama-3.3-70b-instruct"
+            "google/gemini-2.5-pro"
+        ]
+    },
+    "opencode": {
+        "name": "OpenCode Zen (Free + Paid)",
+        "base_url": "https://opencode.ai/zen/v1",
+        "env_var": "OPENCODE_API_KEY",
+        "requires_api_key": True,
+        "is_free_tier": True,
+        "default_model": "big-pickle",
+        "free_models": [
+            "big-pickle",
+            "deepseek-v4.1-flash-free",
+            "mimo-v2.6-flash-free",
+            "nemotron-3.5-lightning-free",
+            "flint-40b-free"
+        ],
+        "recommended_models": [
+            "big-pickle",
+            "deepseek-v4.1-flash-free",
+            "mimo-v2.6-flash-free",
+            "nemotron-3.5-lightning-free",
+            "flint-40b-free"
+        ]
+    },
+    "groq": {
+        "name": "Groq (Free Tier)",
+        "base_url": "https://api.groq.com/openai/v1",
+        "env_var": "GROQ_API_KEY",
+        "requires_api_key": True,
+        "is_free_tier": True,
+        "default_model": "llama-3.3-70b-versatile",
+        "free_models": [
+            "llama-3.3-70b-versatile",
+            "qwen/qwen3-32b",
+            "moonshotai/kimi-k2-instruct"
+        ],
+        "recommended_models": [
+            "llama-3.3-70b-versatile",
+            "qwen/qwen3-32b",
+            "moonshotai/kimi-k2-instruct"
+        ]
+    },
+    "github": {
+        "name": "GitHub Models (Free Tier)",
+        "base_url": "https://models.inference.ai.azure.com",
+        "env_var": "GITHUB_TOKEN",
+        "requires_api_key": True,
+        "is_free_tier": True,
+        "default_model": "gpt-4o-mini",
+        "free_models": [
+            "gpt-4o-mini",
+            "gpt-4o",
+            "DeepSeek-R1",
+            "Meta-Llama-3.3-70B-Instruct"
+        ],
+        "recommended_models": [
+            "gpt-4o-mini",
+            "gpt-4o",
+            "DeepSeek-R1",
+            "Meta-Llama-3.3-70B-Instruct"
         ]
     },
     "gemini": {
-        "name": "Google Gemini",
+        "name": "Google Gemini (Free Tier)",
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
         "env_var": "GEMINI_API_KEY",
-        "default_model": "gemini-2.5-pro",
-        "recommended_models": [
-            "gemini-2.5-pro",
+        "requires_api_key": True,
+        "is_free_tier": True,
+        "default_model": "gemini-2.5-flash",
+        "free_models": [
             "gemini-2.5-flash",
+            "gemini-2.5-pro"
+        ],
+        "recommended_models": [
+            "gemini-2.5-flash",
+            "gemini-2.5-pro",
             "gemini-1.5-pro",
             "gemini-1.5-flash"
         ]
@@ -45,7 +159,10 @@ DEFAULT_PROVIDERS = {
         "name": "DeepSeek Official",
         "base_url": "https://api.deepseek.com/v1",
         "env_var": "DEEPSEEK_API_KEY",
+        "requires_api_key": True,
+        "is_free_tier": False,
         "default_model": "deepseek-chat",
+        "free_models": [],
         "recommended_models": [
             "deepseek-chat",
             "deepseek-reasoner"
@@ -55,7 +172,10 @@ DEFAULT_PROVIDERS = {
         "name": "OpenAI",
         "base_url": "https://api.openai.com/v1",
         "env_var": "OPENAI_API_KEY",
+        "requires_api_key": True,
+        "is_free_tier": False,
         "default_model": "gpt-4o",
+        "free_models": [],
         "recommended_models": [
             "gpt-4o",
             "gpt-4o-mini",
@@ -89,8 +209,8 @@ SHELL_META_RE = re.compile(r"[;&|`><\r\n]|\$\(")
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "version": "2.0.0",
-    "active_provider": "openrouter",
-    "active_model": "deepseek/deepseek-chat",
+    "active_provider": "free",
+    "active_model": "openai-fast",
     "active_agent": "build",
     "permissions": {
         "bash": "ask",          # "ask" | "allow" | "deny"
@@ -108,7 +228,12 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     },
     "mcp_servers": {},
     "providers": {
+        "free": {"api_key": ""},
+        "ollama": {"api_key": ""},
         "openrouter": {"api_key": ""},
+        "opencode": {"api_key": ""},
+        "groq": {"api_key": ""},
+        "github": {"api_key": ""},
         "gemini": {"api_key": ""},
         "deepseek": {"api_key": ""},
         "openai": {"api_key": ""}
@@ -168,7 +293,7 @@ class ConfigManager:
 
     @property
     def active_provider(self) -> str:
-        return self.config.get("active_provider", "openrouter")
+        return self.config.get("active_provider", "free")
 
     @active_provider.setter
     def active_provider(self, provider: str) -> None:
@@ -178,12 +303,63 @@ class ConfigManager:
 
     @property
     def active_model(self) -> str:
-        return self.config.get("active_model", "deepseek/deepseek-chat")
+        return self.config.get("active_model", "openai-fast")
 
     @active_model.setter
     def active_model(self, model: str) -> None:
         self.config["active_model"] = model
         self.save()
+
+    def requires_api_key(self, provider: Optional[str] = None) -> bool:
+        """Returns False for keyless providers such as 'free' (Pollinations) and local 'ollama'."""
+        prov = provider or self.active_provider
+        return bool(DEFAULT_PROVIDERS.get(prov, {}).get("requires_api_key", True))
+
+    def is_free_model(self, model: str, provider: Optional[str] = None) -> bool:
+        """Returns True if the model/provider combination is zero-cost."""
+        prov = provider or self.active_provider
+        if prov in ("free", "ollama"):
+            return True
+        m_low = (model or "").lower()
+        if m_low.endswith(":free") or m_low.endswith("-free") or m_low in ("openrouter/free", "big-pickle", "openai-fast"):
+            return True
+        return model in DEFAULT_PROVIDERS.get(prov, {}).get("free_models", [])
+
+    def resolve_model_spec(self, spec: str) -> tuple[str, str]:
+        """
+        Parses 'provider:model' (e.g. 'free:openai-fast', 'ollama:qwen2.5-coder:7b')
+        or bare model names into (provider, model_id).
+        """
+        raw = spec.strip()
+        # Explicit 'provider:model' prefix (only when left side is a known provider)
+        if ":" in raw:
+            prefix, rest = raw.split(":", 1)
+            if prefix in DEFAULT_PROVIDERS and rest:
+                return prefix, rest
+
+        # Known provider default shortcut when user passes a provider name like 'free'
+        if raw in DEFAULT_PROVIDERS:
+            return raw, DEFAULT_PROVIDERS[raw]["default_model"]
+
+        # Direct match against provider catalogs
+        for p_id, info in DEFAULT_PROVIDERS.items():
+            if raw in info.get("free_models", []) or raw in info.get("recommended_models", []):
+                return p_id, raw
+
+        # Heuristic fallback
+        if raw.endswith(":free") or raw == "openrouter/free":
+            return "openrouter", raw
+        if raw.endswith("-free") or raw == "big-pickle":
+            return "opencode", raw
+        if "/" in raw:
+            return "openrouter", raw
+        if raw.startswith("gemini"):
+            return "gemini", raw
+        if raw.startswith("deepseek"):
+            return "deepseek", raw
+        if raw.startswith(("gpt-", "o1", "o3")):
+            return "openai", raw
+        return self.active_provider, raw
 
     @property
     def active_agent(self) -> str:

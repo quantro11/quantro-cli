@@ -139,12 +139,15 @@ def test_agent_engine_sse_streaming_and_tool_execution(tmp_path: Path, monkeypat
 def test_agent_engine_handles_missing_key_http_and_network_errors(tmp_path: Path, monkeypatch):
     store = SessionStore(storage_dir=tmp_path / "sessions")
     monkeypatch.setattr("quantro.agent.loop.session_store", store)
+    monkeypatch.setitem(config_manager.config, "active_provider", "openrouter")
+    monkeypatch.setitem(config_manager.config, "active_model", "deepseek/deepseek-chat")
 
-    # Missing API key
+    # Missing API key on a key-requiring provider
     monkeypatch.setattr(config_manager, "get_api_key", lambda provider=None: None)
     sess = Session(session_id="err-test", project_dir=str(tmp_path))
     res_no_key = AgentEngine(sess).run("hi")
     assert "API anahtarı bulunamadı" in res_no_key
+    assert "quantro --free" in res_no_key
 
     # HTTP 500
     monkeypatch.setattr(config_manager, "get_api_key", lambda provider=None: "sk-mock")

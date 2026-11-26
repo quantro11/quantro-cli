@@ -348,34 +348,43 @@ def open_agent_dialog(current_agent: str) -> Optional[str]:
         return None
 
 
-def open_model_dialog(current_model: str) -> Optional[str]:
-    """Opens OpenCode-authentic interactive model selector dialog."""
+def open_model_dialog(current_model: str, current_provider: str = "free") -> Optional[str]:
+    """Opens OpenCode-authentic interactive model selector dialog with FREE models on top."""
     if not sys.stdout.isatty():
         return None
 
     values = [
-        ("deepseek/deepseek-chat", "deepseek/deepseek-chat (OpenRouter - Default)"),
-        ("anthropic/claude-3.5-sonnet", "anthropic/claude-3.5-sonnet (OpenRouter)"),
-        ("openai/gpt-4o", "openai/gpt-4o (OpenRouter)"),
-        ("google/gemini-2.5-pro", "google/gemini-2.5-pro (OpenRouter)"),
-        ("gemini-2.5-pro", "gemini-2.5-pro (Google Gemini Official)"),
-        ("deepseek-chat", "deepseek-chat (DeepSeek Official)"),
-        ("gpt-4o", "gpt-4o (OpenAI Official)"),
-        ("custom", "Enter custom model name...")
+        ("free:openai-fast", "★ FREE (Anahtarsız) · openai-fast — GPT-OSS 20B Reasoning + Tools"),
+        ("free:openai", "★ FREE (Anahtarsız) · openai — Pollinations Public LLM"),
+        ("ollama:qwen2.5-coder:7b", "★ FREE (Yerel)      · qwen2.5-coder:7b (Ollama Local)"),
+        ("openrouter:openrouter/free", "☆ FREE (Key)        · openrouter/free (Auto Free Router)"),
+        ("openrouter:google/gemma-4-31b-it:free", "☆ FREE (Key)        · google/gemma-4-31b-it:free (OpenRouter)"),
+        ("openrouter:nvidia/nemotron-3-ultra-550b-a55b:free", "☆ FREE (Key)        · nemotron-3-ultra-550b:free (OpenRouter)"),
+        ("opencode:big-pickle", "☆ FREE (Key)        · big-pickle (OpenCode Zen)"),
+        ("opencode:deepseek-v4.1-flash-free", "☆ FREE (Key)        · deepseek-v4.1-flash-free (OpenCode Zen)"),
+        ("groq:llama-3.3-70b-versatile", "☆ FREE (Key)        · llama-3.3-70b-versatile (Groq Free Tier)"),
+        ("github:gpt-4o-mini", "☆ FREE (GH Token)   · gpt-4o-mini (GitHub Models)"),
+        ("gemini:gemini-2.5-flash", "☆ FREE (Key)        · gemini-2.5-flash (Google AI Studio)"),
+        ("openrouter:deepseek/deepseek-chat", "  PAID              · deepseek/deepseek-chat (OpenRouter)"),
+        ("openrouter:anthropic/claude-3.5-sonnet", "  PAID              · anthropic/claude-3.5-sonnet (OpenRouter)"),
+        ("openai:gpt-4o", "  PAID              · gpt-4o (OpenAI Official)"),
+        ("custom", "  Enter custom provider:model or model name...")
     ]
+    current_key = f"{current_provider}:{current_model}"
+    default_val = current_key if any(v[0] == current_key for v in values) else "free:openai-fast"
     try:
         choice = radiolist_dialog(
-            title="Select Model & Provider",
-            text="Choose LLM model to power Quantro:",
+            title="Select Model & Provider (FREE & Paid)",
+            text="Choose LLM model to power Quantro (★ = works instantly without API key):",
             values=values,
-            default=current_model if any(v[0] == current_model for v in values) else "deepseek/deepseek-chat",
+            default=default_val,
             style=OPENCODE_DIALOG_STYLE
         ).run()
 
         if choice == "custom":
             custom_name = input_dialog(
                 title="Custom Model",
-                text="Enter model identifier (e.g. meta-llama/llama-3.3-70b-instruct):",
+                text="Enter model identifier (e.g. free:openai-fast or google/gemma-4-31b-it:free):",
                 style=OPENCODE_DIALOG_STYLE
             ).run()
             return custom_name.strip() if custom_name else None
@@ -434,22 +443,56 @@ def render_sessions_table(sessions: List[Any]):
 
 def render_models_table(providers: Dict[str, Any], active_model: str):
     """Renders supported models for 'quantro models'."""
-    table = Table(title="LLM Providers & Models", border_style="dim white")
+    table = Table(title="LLM Providers & Models (FREE + Paid)", border_style="dim white")
     table.add_column("Provider", style="bold white")
+    table.add_column("Access", style="green")
     table.add_column("Default Model", style="white")
-    table.add_column("Recommended Models", style="dim")
+    table.add_column("Recommended / Free Models", style="dim")
 
     for p_id, p_info in providers.items():
-        recs = ", ".join(p_info.get("recommended_models", []))
+        if not p_info.get("requires_api_key", True):
+            access = "FREE · No Key"
+        elif p_info.get("is_free_tier"):
+            access = f"Free Tier ({p_info.get('env_var', 'KEY')})"
+        else:
+            access = f"API Key ({p_info.get('env_var', 'KEY')})"
+        recs = ", ".join(p_info.get("recommended_models", [])[:5])
         table.add_row(
-            p_info.get("name", p_id),
+            f"{p_info.get('name', p_id)} [{p_id}]",
+            access,
             p_info.get("default_model", ""),
             recs
         )
 
     console.print()
     console.print(table)
+    console.print("[dim]Tip: Run 'quantro models --free' to list live zero-cost models, or 'quantro --free' for instant keyless chat.[/dim]\n")
+
+
+def render_free_models_table(free_models: List[Dict[str, Any]], active_provider: str = "", active_model: str = ""):
+    """Renders discovered free models table (keyless first, then free-tier)."""
+    table = Table(title="Quantro Free Models ($0.00)", border_style="dim white")
+    table.add_column("Select Command", style="bold cyan")
+    table.add_column("Access", style="green")
+    table.add_column("Tools", justify="center", style="white")
+    table.add_column("Reasoning", justify="center", style="white")
+    table.add_column("Description", style="dim")
+
+    for item in free_models:
+        spec = f"{item['provider']}:{item['model']}"
+        marker = "● " if (item["provider"] == active_provider and item["model"] == active_model) else "  "
+        access = "★ No API Key" if item.get("keyless") else "Free Key"
+        table.add_row(
+            f"{marker}{spec}",
+            access,
+            "✓" if item.get("tools") else "—",
+            "✓" if item.get("reasoning") else "—",
+            str(item.get("display", ""))[:48],
+        )
+
     console.print()
+    console.print(table)
+    console.print("[dim]Switch anytime with: /model free:openai-fast  or  quantro -m free:openai-fast[/dim]\n")
 
 
 def render_stats_table(stats_data: Dict[str, Any]):

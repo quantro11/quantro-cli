@@ -38,7 +38,15 @@ class MemoryManager:
     def __init__(self, project_root: Any):
         self.project_root = (Path(project_root) if project_root else Path.cwd()).resolve()
 
-    def calculate_cost(self, model: str, prompt_tokens: int, completion_tokens: int) -> float:
+    def calculate_cost(
+        self,
+        model: str,
+        prompt_tokens: int,
+        completion_tokens: int,
+        provider: Optional[str] = None,
+    ) -> float:
+        if config_manager.is_free_model(model, provider=provider):
+            return 0.0
         pricing = MODEL_PRICING.get(model, FALLBACK_PRICING)
         return (prompt_tokens / 1_000_000 * pricing["input"]) + (completion_tokens / 1_000_000 * pricing["output"])
 

@@ -98,21 +98,36 @@ ruff check --select E9,F,B quantro tests
 pytest -v
 ```
 
-### Starting Quantro
+### Starting Quantro (Instant Free Mode — No API Key Required!)
 ```bash
-quantro                         # Launch interactive session
+quantro                         # Launch interactive session (default: keyless free model!)
+quantro cli                     # Explicit interactive REPL alias
+quantro --free                  # Force instant keyless free model (free:openai-fast)
 quantro -c                      # Resume previous session
 quantro -s <id>                 # Resume specific session
 quantro -a review               # Launch in REVIEWER mode
-quantro -a plan                 # Launch in PLANNER mode
+quantro -a omni                 # Launch in OMNI mode
 quantro --auto                  # Auto-approve non-dangerous commands
+```
+
+### Free Models (OpenCode-Style)
+Quantro ships with **zero-config keyless free models** plus live free-tier discovery:
+- **Keyless Public Free (`free`)**: `openai-fast` (GPT-OSS 20B Reasoning + Tool Calling) — works out of the box with no API key.
+- **Local Free (`ollama`)**: Auto-detects local Ollama models (`qwen2.5-coder:7b`, `deepseek-r1:8b`, etc.).
+- **Free Tiers (`openrouter`, `opencode`, `groq`, `github`, `gemini`)**: Live `:free` model discovery (`openrouter/free`, `google/gemma-4-31b-it:free`, `nvidia/nemotron-3-ultra-550b-a55b:free`, `big-pickle`, `llama-3.3-70b-versatile`, `gpt-4o-mini`).
+
+```bash
+quantro models                  # List all providers and models
+quantro models --free           # Discover live $0.00 free models
+/model free                     # List free models inside REPL
+/model free:openai-fast         # Switch to keyless free model
 ```
 
 ### Subcommands
 ```bash
 quantro run "Run test suite and fix failing tests"
 quantro session list
-quantro models
+quantro models --free
 quantro stats
 quantro auth -p openrouter -k "sk-or-v1-..."
 ```

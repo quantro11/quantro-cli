@@ -5,6 +5,7 @@ and graceful Ctrl+C interruption without terminating the host process.
 """
 
 import json
+import time
 from pathlib import Path
 from typing import Dict, Any, Optional
 import httpx
@@ -36,11 +37,15 @@ class AgentEngine:
 
     def run(self, user_prompt: str, max_steps: int = 30) -> str:
         """Executes full autonomous turn for the prompt with SSE token streaming."""
-        api_key = config_manager.get_api_key()
-        if not api_key:
+        active_provider = config_manager.active_provider
+        requires_key = config_manager.requires_api_key(active_provider)
+        api_key = config_manager.get_api_key(active_provider)
+        if requires_key and not api_key:
+            env_hint = f"{active_provider.upper()}_API_KEY"
             err = (
-                f"API anahtarı bulunamadı! Aktif sağlayıcı: {config_manager.active_provider}.\n"
-                f"Lütfen export {config_manager.active_provider.upper()}_API_KEY='...' ayarlayın."
+                f"API anahtarı bulunamadı! Aktif sağlayıcı: {active_provider}.\n"
+                f"• Anında ücretsiz (API anahtarsız) modele geçmek için: /model free:openai-fast  veya  quantro --free\n"
+                f"• Veya anahtar ayarlayın: quantro auth -p {active_provider} -k '...'  (ya da export {env_hint}='...')"
             )
             ui.console.print(f"[bold red]{err}[/bold red]")
             return err
@@ -71,9 +76,11 @@ class AgentEngine:
                 active_model = config_manager.active_model
 
                 headers = {
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json"
+                    "Content-Type": "application/json",
+                    "User-Agent": "Quantro/2.0"
                 }
+                if api_key:
+                    headers["Authorization"] = f"Bearer {api_key}"
                 if "openrouter.ai" in base_url:
                     headers["HTTP-Referer"] = "https://github.com/quantro11/quantro-cli"
                     headers["X-Title"] = "Quantro 2.0"
@@ -100,76 +107,83 @@ class AgentEngine:
                     client_kwargs: Dict[str, Any] = {"timeout": 120.0}
                     if self.transport is not None:
                         client_kwargs["transport"] = self.transport
-                    with httpx.Client(**client_kwargs) as client:
-                        with client.stream("POST", endpoint, headers=headers, json=body) as response:
-                            if response.status_code != 200:
-                                err_text = response.read().decode("utf-8", errors="replace")
-                                ui.console.print(f"[bold red]API Hatası (HTTP {response.status_code}): {err_text}[/bold red]")
-                                return f"API Hatası ({response.status_code})"
-
-                            for raw_line in response.iter_lines():
-                                line = raw_line.strip()
-                                if not line or not line.startswith("data:"):
+                    max_attempts = 2 if active_provider == "free" else 1
+                    for attempt in range(max_attempts):
+                        with httpx.Client(**client_kwargs) as client:
+                            with client.stream("POST", endpoint, headers=headers, json=body) as response:
+                                if response.status_code == 429 and attempt + 1 < max_attempts:
+                                    time.sleep(2.0)
                                     continue
-                                data_str = line[5:].strip()
-                                if data_str == "[DONE]":
-                                    break
+                                if response.status_code != 200:
+                                    err_text = response.read().decode("utf-8", errors="replace")
+                                    ui.console.print(f"[bold red]API Hatası (HTTP {response.status_code}): {err_text}[/bold red]")
+                                    return f"API Hatası ({response.status_code})"
 
-                                try:
-                                    chunk = json.loads(data_str)
-                                except Exception:
-                                    continue
+                                for raw_line in response.iter_lines():
+                                    line = raw_line.strip()
+                                    if not line or not line.startswith("data:"):
+                                        continue
+                                    data_str = line[5:].strip()
+                                    if data_str == "[DONE]":
+                                        break
 
-                                # Capture usage if provided in stream chunk
-                                if "usage" in chunk and chunk["usage"]:
-                                    prompt_tokens_est = chunk["usage"].get("prompt_tokens", 0)
-                                    completion_tokens_est = chunk["usage"].get("completion_tokens", 0)
+                                    try:
+                                        chunk = json.loads(data_str)
+                                    except Exception:
+                                        continue
 
-                                choices = chunk.get("choices", [])
-                                if not choices:
-                                    continue
-                                delta = choices[0].get("delta") or {}
+                                    # Capture usage if provided in stream chunk
+                                    if "usage" in chunk and chunk["usage"]:
+                                        prompt_tokens_est = chunk["usage"].get("prompt_tokens", 0)
+                                        completion_tokens_est = chunk["usage"].get("completion_tokens", 0)
 
-                                # 1. Stream reasoning (DeepSeek R1 / OpenRouter reasoning)
-                                r_chunk = delta.get("reasoning_content") or delta.get("reasoning")
-                                if r_chunk:
-                                    if not has_streamed_reasoning:
-                                        ui.stream_start_reasoning()
-                                        has_streamed_reasoning = True
-                                    accumulated_reasoning += r_chunk
-                                    ui.stream_token(r_chunk, is_reasoning=True)
+                                    choices = chunk.get("choices", [])
+                                    if not choices:
+                                        continue
+                                    delta = choices[0].get("delta") or {}
 
-                                # 2. Stream content tokens
-                                c_chunk = delta.get("content")
-                                if c_chunk:
-                                    if has_streamed_reasoning and not has_streamed_content:
-                                        ui.stream_end()
-                                    if not has_streamed_content:
-                                        has_streamed_content = True
-                                        ui.console.print(f"\n[bold white]Quantro[/bold white] [dim]· {active_model}[/dim]\n")
-                                    accumulated_content += c_chunk
-                                    ui.stream_token(c_chunk, is_reasoning=False)
+                                    # 1. Stream reasoning (DeepSeek R1 / OpenRouter / Pollinations reasoning)
+                                    r_chunk = delta.get("reasoning_content") or delta.get("reasoning")
+                                    if r_chunk:
+                                        if not has_streamed_reasoning:
+                                            ui.stream_start_reasoning()
+                                            has_streamed_reasoning = True
+                                        accumulated_reasoning += r_chunk
+                                        ui.stream_token(r_chunk, is_reasoning=True)
 
-                                # 3. Accumulate tool call fragments
-                                tc_chunks = delta.get("tool_calls") or []
-                                for tc in tc_chunks:
-                                    tc_idx = tc.get("index", 0)
-                                    fn_chunk = tc.get("function") or {}
-                                    if tc_idx not in accumulated_tool_calls:
-                                        accumulated_tool_calls[tc_idx] = {
-                                            "id": tc.get("id", ""),
-                                            "type": "function",
-                                            "function": {
-                                                "name": fn_chunk.get("name", ""),
-                                                "arguments": ""
+                                    # 2. Stream content tokens
+                                    c_chunk = delta.get("content")
+                                    if c_chunk:
+                                        if has_streamed_reasoning and not has_streamed_content:
+                                            ui.stream_end()
+                                        if not has_streamed_content:
+                                            has_streamed_content = True
+                                            free_tag = " [FREE]" if config_manager.is_free_model(active_model, active_provider) else ""
+                                            ui.console.print(f"\n[bold white]Quantro[/bold white] [dim]· {active_model}{free_tag}[/dim]\n")
+                                        accumulated_content += c_chunk
+                                        ui.stream_token(c_chunk, is_reasoning=False)
+
+                                    # 3. Accumulate tool call fragments
+                                    tc_chunks = delta.get("tool_calls") or []
+                                    for tc in tc_chunks:
+                                        tc_idx = tc.get("index", 0)
+                                        fn_chunk = tc.get("function") or {}
+                                        if tc_idx not in accumulated_tool_calls:
+                                            accumulated_tool_calls[tc_idx] = {
+                                                "id": tc.get("id", ""),
+                                                "type": "function",
+                                                "function": {
+                                                    "name": fn_chunk.get("name", ""),
+                                                    "arguments": ""
+                                                }
                                             }
-                                        }
-                                    if tc.get("id"):
-                                        accumulated_tool_calls[tc_idx]["id"] = tc.get("id")
-                                    if fn_chunk.get("name"):
-                                        accumulated_tool_calls[tc_idx]["function"]["name"] = fn_chunk.get("name")
-                                    if fn_chunk.get("arguments"):
-                                        accumulated_tool_calls[tc_idx]["function"]["arguments"] += fn_chunk.get("arguments")
+                                        if tc.get("id"):
+                                            accumulated_tool_calls[tc_idx]["id"] = tc.get("id")
+                                        if fn_chunk.get("name"):
+                                            accumulated_tool_calls[tc_idx]["function"]["name"] = fn_chunk.get("name")
+                                        if fn_chunk.get("arguments"):
+                                            accumulated_tool_calls[tc_idx]["function"]["arguments"] += fn_chunk.get("arguments")
+                        break
 
                 except httpx.HTTPError as e:
                     err_msg = f"Ağ / API bağlantı hatası: {e}"
@@ -193,7 +207,12 @@ class AgentEngine:
                     prompt_tokens_est = len(json.dumps(full_messages)) // 4
                     completion_tokens_est = len(accumulated_content) // 4
 
-                cost = self.memory.calculate_cost(active_model, prompt_tokens_est, completion_tokens_est)
+                cost = self.memory.calculate_cost(
+                    active_model,
+                    prompt_tokens_est,
+                    completion_tokens_est,
+                    provider=active_provider,
+                )
                 self.session.record_usage(prompt_tokens_est, completion_tokens_est, cost)
 
                 # Format tool calls list

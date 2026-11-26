@@ -18,6 +18,7 @@ from prompt_toolkit.styles import Style
 
 from quantro import __version__
 from quantro.config import config_manager, DEFAULT_PROVIDERS
+from quantro.models import discover_free_models
 from quantro.session import Session, session_store
 from quantro.agent import AgentEngine, ROLE_DEFINITIONS
 from quantro.tools import TOOLS_SCHEMA
@@ -265,38 +266,30 @@ def handle_slash_command(cmd_line: str, session: Session, engine: AgentEngine) -
     elif cmd == "/model":
         if not args:
             if sys.stdout.isatty():
-                selected = ui.open_model_dialog(config_manager.active_model)
+                selected = ui.open_model_dialog(config_manager.active_model, config_manager.active_provider)
                 if selected:
-                    config_manager.active_model = selected
-                    if "deepseek" in selected and "/" not in selected:
-                        config_manager.active_provider = "deepseek"
-                    elif "gemini" in selected and "/" not in selected:
-                        config_manager.active_provider = "gemini"
-                    elif selected.startswith("gpt-") or selected.startswith("o"):
-                        config_manager.active_provider = "openai"
-                    elif "/" in selected:
-                        config_manager.active_provider = "openrouter"
-                    session.model = selected
-                    session.provider = config_manager.active_provider
+                    prov, mod = config_manager.resolve_model_spec(selected)
+                    config_manager.active_provider = prov
+                    config_manager.active_model = mod
+                    session.model = mod
+                    session.provider = prov
                     session_store.save(session)
-                    ui.console.print(f"[bold green]✓ Aktif model:[/bold green] [cyan]{selected}[/cyan] ({config_manager.active_provider})")
+                    tag = " [FREE]" if config_manager.is_free_model(mod, prov) else ""
+                    ui.console.print(f"[bold green]✓ Aktif model:[/bold green] [cyan]{mod}[/cyan] ({prov}){tag}")
             else:
                 ui.render_models_table(DEFAULT_PROVIDERS, config_manager.active_model)
+        elif args[0].lower() in ("free", "--free", "list-free"):
+            free_list = discover_free_models(live=True)
+            ui.render_free_models_table(free_list, config_manager.active_provider, config_manager.active_model)
         else:
-            new_model = args[0]
-            config_manager.active_model = new_model
-            if "deepseek" in new_model and "/" not in new_model:
-                config_manager.active_provider = "deepseek"
-            elif "gemini" in new_model and "/" not in new_model:
-                config_manager.active_provider = "gemini"
-            elif new_model.startswith("gpt-") or new_model.startswith("o"):
-                config_manager.active_provider = "openai"
-            elif "/" in new_model:
-                config_manager.active_provider = "openrouter"
-            session.model = new_model
-            session.provider = config_manager.active_provider
+            prov, mod = config_manager.resolve_model_spec(args[0])
+            config_manager.active_provider = prov
+            config_manager.active_model = mod
+            session.model = mod
+            session.provider = prov
             session_store.save(session)
-            ui.console.print(f"[bold green]✓ Aktif model:[/bold green] [cyan]{new_model}[/cyan] ({config_manager.active_provider})")
+            tag = " [FREE]" if config_manager.is_free_model(mod, prov) else ""
+            ui.console.print(f"[bold green]✓ Aktif model:[/bold green] [cyan]{mod}[/cyan] ({prov}){tag}")
 
     elif cmd == "/session":
         if not args:
@@ -485,8 +478,9 @@ def _add_session_flags(p: argparse.ArgumentParser, suppress_defaults: bool = Fal
     p.add_argument("-c", "--continue", dest="cont", action="store_true", default=d_false, help="Continue the most recent session")
     p.add_argument("-s", "--session", dest="session_id", default=d_none, help="Session ID to create or resume")
     p.add_argument("-a", "--agent", choices=list(ROLE_DEFINITIONS.keys()), default=d_none, help="Agent role")
-    p.add_argument("-m", "--model", default=d_none, help="Override active model")
+    p.add_argument("-m", "--model", default=d_none, help="Override active model (e.g. free:openai-fast)")
     p.add_argument("-p", "--provider", choices=list(DEFAULT_PROVIDERS.keys()), default=d_none, help="Override active provider")
+    p.add_argument("--free", dest="use_free", action="store_true", default=d_false, help="Use instant keyless free model (free:openai-fast)")
     p.add_argument("-y", "--auto", action="store_true", default=d_false, help="Auto-approve tool permissions")
 
 
@@ -542,6 +536,8 @@ def parse_cli_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     run_parser = subparsers.add_parser("run", help="Run a prompt directly")
     run_parser.add_argument("prompt", nargs="+", help="Prompt to execute")
     run_parser.add_argument("-m", "--model", default=argparse.SUPPRESS, help="Override active model")
+    run_parser.add_argument("-p", "--provider", choices=list(DEFAULT_PROVIDERS.keys()), default=argparse.SUPPRESS, help="Override active provider")
+    run_parser.add_argument("--free", dest="use_free", action="store_true", default=argparse.SUPPRESS, help="Use instant keyless free model")
     run_parser.add_argument("-a", "--agent", choices=list(ROLE_DEFINITIONS.keys()), default=argparse.SUPPRESS, help="Agent role")
     run_parser.add_argument("-y", "--auto", action="store_true", default=argparse.SUPPRESS, help="Auto-approve shell commands")
 
@@ -551,7 +547,9 @@ def parse_cli_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     session_parser.add_argument("session_id", nargs="?", help="Session ID for delete")
 
     # Subcommand: models
-    subparsers.add_parser("models", help="List available models and providers")
+    models_parser = subparsers.add_parser("models", help="List available models and providers")
+    models_parser.add_argument("--free", dest="free_only", action="store_true", help="List free ($0.00) models including live discovery")
+    models_parser.add_argument("--offline", action="store_true", help="Skip live network discovery")
 
     # Subcommand: stats
     subparsers.add_parser("stats", help="Show usage and telemetry stats")
@@ -574,7 +572,11 @@ def main(argv: Optional[List[str]] = None):
 
     # Handle Subcommands
     if args.subcommand == "models":
-        ui.render_models_table(DEFAULT_PROVIDERS, config_manager.active_model)
+        if getattr(args, "free_only", False):
+            free_list = discover_free_models(live=not getattr(args, "offline", False))
+            ui.render_free_models_table(free_list, config_manager.active_provider, config_manager.active_model)
+        else:
+            ui.render_models_table(DEFAULT_PROVIDERS, config_manager.active_model)
         sys.exit(0)
 
     elif args.subcommand == "session":
@@ -609,8 +611,16 @@ def main(argv: Optional[List[str]] = None):
         sys.exit(0)
 
     elif args.subcommand == "run":
+        if getattr(args, "use_free", False):
+            config_manager.active_provider = "free"
+            config_manager.active_model = DEFAULT_PROVIDERS["free"]["default_model"]
+        if args.provider:
+            config_manager.active_provider = args.provider
         if args.model:
-            config_manager.active_model = args.model
+            prov, mod = config_manager.resolve_model_spec(args.model)
+            if not args.provider:
+                config_manager.active_provider = prov
+            config_manager.active_model = mod
         if args.agent:
             config_manager.active_agent = args.agent
         project_root = Path.cwd().resolve()
@@ -621,10 +631,18 @@ def main(argv: Optional[List[str]] = None):
         sys.exit(0)
 
     # Root flags handling
-    if args.model:
-        config_manager.active_model = args.model
+    if getattr(args, "use_free", False):
+        config_manager.active_provider = "free"
+        config_manager.active_model = DEFAULT_PROVIDERS["free"]["default_model"]
     if args.provider:
         config_manager.active_provider = args.provider
+        if not args.model:
+            config_manager.active_model = DEFAULT_PROVIDERS[args.provider]["default_model"]
+    if args.model:
+        prov, mod = config_manager.resolve_model_spec(args.model)
+        if not args.provider:
+            config_manager.active_provider = prov
+        config_manager.active_model = mod
     if args.agent:
         config_manager.active_agent = args.agent
 
