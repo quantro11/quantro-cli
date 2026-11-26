@@ -5,15 +5,13 @@ and graceful Ctrl+C interruption without terminating the host process.
 """
 
 import json
-import re
 from pathlib import Path
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, Optional
 import httpx
 
 from quantro.config import config_manager
 from quantro.session import Session, session_store
 from quantro.agent.memory import MemoryManager
-from quantro.agent.roles import ROLE_DEFINITIONS
 from quantro.tools import ToolExecutor, TOOLS_SCHEMA
 from quantro import ui
 
@@ -21,9 +19,17 @@ from quantro import ui
 class AgentEngine:
     """Manages the autonomous tool-calling execution lifecycle with SSE streaming."""
 
-    def __init__(self, session: Session, auto_approve: bool = False):
+    def __init__(
+        self,
+        session: Session,
+        auto_approve: bool = False,
+        role: Optional[str] = None,
+        transport: Optional[httpx.BaseTransport] = None,
+    ):
         self.session = session
         self.auto_approve = auto_approve
+        self.role = role
+        self.transport = transport
         self.project_path = Path(session.project_dir).resolve()
         self.memory = MemoryManager(self.project_path)
         self.executor = ToolExecutor(self.project_path, session=session)
@@ -56,7 +62,8 @@ class AgentEngine:
                 step_idx += 1
 
                 # Construct messages payload with active agent role and project memory
-                sys_prompt = self.memory.build_system_prompt(config_manager.active_agent)
+                active_role = self.role or config_manager.active_agent
+                sys_prompt = self.memory.build_system_prompt(active_role)
                 full_messages = [{"role": "system", "content": sys_prompt}] + self.session.messages
 
                 base_url = config_manager.get_base_url().rstrip("/")
@@ -68,14 +75,15 @@ class AgentEngine:
                     "Content-Type": "application/json"
                 }
                 if "openrouter.ai" in base_url:
-                    headers["HTTP-Referer"] = "https://github.com/Lennebraha38/quantro-cli"
+                    headers["HTTP-Referer"] = "https://github.com/quantro11/quantro-cli"
                     headers["X-Title"] = "Quantro 2.0"
 
                 body = {
                     "model": active_model,
                     "messages": full_messages,
                     "tools": TOOLS_SCHEMA,
-                    "temperature": 0.2,
+                    "temperature": config_manager.config.get("temperature", 0.2),
+                    "max_tokens": config_manager.config.get("max_tokens", 4096),
                     "stream": True,
                     "stream_options": {"include_usage": True}
                 }
@@ -88,10 +96,11 @@ class AgentEngine:
                 has_streamed_content = False
                 has_streamed_reasoning = False
 
-                role_badge = ROLE_DEFINITIONS.get(config_manager.active_agent, {}).get("badge", "BUILD")
-
                 try:
-                    with httpx.Client(timeout=120.0) as client:
+                    client_kwargs: Dict[str, Any] = {"timeout": 120.0}
+                    if self.transport is not None:
+                        client_kwargs["transport"] = self.transport
+                    with httpx.Client(**client_kwargs) as client:
                         with client.stream("POST", endpoint, headers=headers, json=body) as response:
                             if response.status_code != 200:
                                 err_text = response.read().decode("utf-8", errors="replace")
@@ -119,7 +128,7 @@ class AgentEngine:
                                 choices = chunk.get("choices", [])
                                 if not choices:
                                     continue
-                                delta = choices[0].get("delta", {})
+                                delta = choices[0].get("delta") or {}
 
                                 # 1. Stream reasoning (DeepSeek R1 / OpenRouter reasoning)
                                 r_chunk = delta.get("reasoning_content") or delta.get("reasoning")
@@ -142,25 +151,31 @@ class AgentEngine:
                                     ui.stream_token(c_chunk, is_reasoning=False)
 
                                 # 3. Accumulate tool call fragments
-                                tc_chunks = delta.get("tool_calls", [])
+                                tc_chunks = delta.get("tool_calls") or []
                                 for tc in tc_chunks:
                                     tc_idx = tc.get("index", 0)
+                                    fn_chunk = tc.get("function") or {}
                                     if tc_idx not in accumulated_tool_calls:
                                         accumulated_tool_calls[tc_idx] = {
                                             "id": tc.get("id", ""),
                                             "type": "function",
                                             "function": {
-                                                "name": tc.get("function", {}).get("name", ""),
+                                                "name": fn_chunk.get("name", ""),
                                                 "arguments": ""
                                             }
                                         }
                                     if tc.get("id"):
                                         accumulated_tool_calls[tc_idx]["id"] = tc.get("id")
-                                    if tc.get("function", {}).get("name"):
-                                        accumulated_tool_calls[tc_idx]["function"]["name"] = tc.get("function", {}).get("name")
-                                    if tc.get("function", {}).get("arguments"):
-                                        accumulated_tool_calls[tc_idx]["function"]["arguments"] += tc.get("function", {}).get("arguments")
+                                    if fn_chunk.get("name"):
+                                        accumulated_tool_calls[tc_idx]["function"]["name"] = fn_chunk.get("name")
+                                    if fn_chunk.get("arguments"):
+                                        accumulated_tool_calls[tc_idx]["function"]["arguments"] += fn_chunk.get("arguments")
 
+                except httpx.HTTPError as e:
+                    err_msg = f"Ağ / API bağlantı hatası: {e}"
+                    ui.console.print(f"[bold red]{err_msg}[/bold red]")
+                    session_store.save(self.session)
+                    return err_msg
                 except KeyboardInterrupt:
                     ui.render_interrupted()
                     self.session.messages.append({
@@ -211,7 +226,8 @@ class AgentEngine:
                     raw_args = func_info.get("arguments", "{}")
 
                     try:
-                        args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+                        parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+                        args = parsed_args if isinstance(parsed_args, dict) else {}
                     except Exception:
                         args = {}
 
@@ -235,8 +251,10 @@ class AgentEngine:
                         summary = f"Exit code {tool_result.get('exit_code', 0)}" if success else "Failed / Aborted"
                         ui.render_tool_result(summary, success=success)
                     elif func_name == "dispatch_agent":
-                        sub_res = tool_result.get("synthesis", "")
-                        ui.render_tool_result(f"Subagent ({tool_result.get('role')}) completed", success=True)
+                        ui.render_tool_result(
+                            f"Subagent ({tool_result.get('role')}) completed",
+                            success=tool_result.get("success", True),
+                        )
                     elif func_name == "web_search":
                         ui.render_tool_result(f"Found {tool_result.get('results_count', 0)} web results", success=True)
                     elif func_name == "web_fetch":

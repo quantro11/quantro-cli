@@ -10,7 +10,7 @@ import sys
 import argparse
 import subprocess
 from pathlib import Path
-from typing import Iterable, List
+from typing import Iterable, List, Optional
 from prompt_toolkit import PromptSession
 from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.document import Document
@@ -20,6 +20,7 @@ from quantro import __version__
 from quantro.config import config_manager, DEFAULT_PROVIDERS
 from quantro.session import Session, session_store
 from quantro.agent import AgentEngine, ROLE_DEFINITIONS
+from quantro.tools import TOOLS_SCHEMA
 from quantro.skills import SkillManager
 from quantro import ui
 
@@ -120,7 +121,14 @@ def expand_file_mentions(prompt: str, project_root: Path) -> str:
 
         if target.exists() and target.is_file():
             try:
-                content = target.read_text(encoding="utf-8", errors="replace")
+                raw_bytes = target.read_bytes()
+                if b"\x00" in raw_bytes[:1024]:
+                    continue
+                max_bytes = 65536
+                truncated = len(raw_bytes) > max_bytes
+                content = raw_bytes[:max_bytes].decode("utf-8", errors="replace")
+                if truncated:
+                    content += "\n... [file truncated at 64 KB]"
                 injected_sections.append(
                     f"\n--- [REFERENCED FILE: {m}] ---\n{content}\n--- [END OF {m}] ---\n"
                 )
@@ -156,16 +164,32 @@ def handle_git_commit(engine: AgentEngine, session: Session):
     commit_msg = engine.run(prompt, max_steps=1).strip().replace('"', '')
     # If returned as markdown code, clean it
     commit_msg = re.sub(r"^`+|`+$", "", commit_msg).strip()
+    if not commit_msg:
+        ui.console.print("[bold red]Geçerli bir commit mesajı üretilemedi.[/bold red]")
+        return
 
     ui.console.print(f"\n[bold green]Önerilen Commit Mesajı:[/bold green] [yellow]\"{commit_msg}\"[/yellow]")
     choice = input("Değişiklikler stage edilip commit atılsın mı? [E/H]: ").strip().lower()
     if choice in ("e", "evet", "y", "yes", ""):
-        engine.executor.shell.run_bash("git add -A", auto_approve=True)
-        res = engine.executor.shell.run_bash(f'git commit -m "{commit_msg}"', auto_approve=True)
-        if res.get("success"):
+        add_res = subprocess.run(
+            ["git", "add", "-A"],
+            cwd=str(engine.project_path),
+            capture_output=True,
+            text=True,
+        )
+        if add_res.returncode != 0:
+            ui.console.print(f"[bold red]Stage hatası:[/bold red] {add_res.stderr.strip() or add_res.stdout.strip()}")
+            return
+        res = subprocess.run(
+            ["git", "commit", "-m", commit_msg],
+            cwd=str(engine.project_path),
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode == 0:
             ui.console.print(f"[bold green]✓ Commit başarıyla oluşturuldu:[/bold green] {commit_msg}")
         else:
-            ui.console.print(f"[bold red]Commit hatası:[/bold red] {res.get('output')}")
+            ui.console.print(f"[bold red]Commit hatası:[/bold red] {res.stderr.strip() or res.stdout.strip()}")
 
 
 def handle_git_review(engine: AgentEngine, session: Session):
@@ -179,8 +203,8 @@ def handle_git_review(engine: AgentEngine, session: Session):
         ui.console.print("[dim]İncelenecek git değişikliği bulunamadı (git diff HEAD boş).[/dim]")
         return
 
-    old_role = config_manager.active_agent
-    config_manager.active_agent = "review"
+    old_role = engine.role
+    engine.role = "review"
 
     ui.console.print("[bold magenta]🔍 Kıdemli Kod İncelemesi (Senior Code Review) Başlatılıyor...[/bold magenta]")
     review_prompt = (
@@ -191,8 +215,10 @@ def handle_git_review(engine: AgentEngine, session: Session):
         + diff_text[:7000]
     )
 
-    engine.run(review_prompt, max_steps=5)
-    config_manager.active_agent = old_role
+    try:
+        engine.run(review_prompt, max_steps=5)
+    finally:
+        engine.role = old_role
 
 
 def handle_slash_command(cmd_line: str, session: Session, engine: AgentEngine) -> bool:
@@ -222,8 +248,9 @@ def handle_slash_command(cmd_line: str, session: Session, engine: AgentEngine) -
                     badge = ROLE_DEFINITIONS[selected]["badge"]
                     ui.console.print(f"[bold green]✓ Ajan modu değiştirildi:[/bold green] [{badge}] ({ROLE_DEFINITIONS[selected]['name']})")
             else:
+                roles_str = ", ".join(ROLE_DEFINITIONS.keys())
                 ui.console.print(f"\n[bold]Aktif Rol:[/bold] [cyan]{config_manager.active_agent}[/cyan]")
-                ui.console.print("Kullanılabilir Roller: [bold cyan]build[/bold cyan], [bold yellow]plan[/bold yellow], [bold magenta]review[/bold magenta], [bold green]test[/bold green]")
+                ui.console.print(f"Kullanılabilir Roller: [bold cyan]{roles_str}[/bold cyan]")
                 ui.console.print("Rol değiştirmek için: [magenta]/agent <rol>[/magenta]\n")
         else:
             role = args[0].lower()
@@ -232,7 +259,8 @@ def handle_slash_command(cmd_line: str, session: Session, engine: AgentEngine) -
                 badge = ROLE_DEFINITIONS[role]["badge"]
                 ui.console.print(f"[bold green]✓ Ajan modu değiştirildi:[/bold green] [{badge}] ({ROLE_DEFINITIONS[role]['name']})")
             else:
-                ui.console.print(f"[bold red]Geçersiz rol:[/bold red] {role}. (build, plan, review, test)")
+                roles_str = ", ".join(ROLE_DEFINITIONS.keys())
+                ui.console.print(f"[bold red]Geçersiz rol:[/bold red] {role}. ({roles_str})")
 
     elif cmd == "/model":
         if not args:
@@ -342,13 +370,17 @@ def handle_slash_command(cmd_line: str, session: Session, engine: AgentEngine) -
         else:
             snapshot = session.undo_stack.pop()
             target = Path(snapshot["path"])
-            if snapshot["existed"]:
-                target.write_text(snapshot["old_content"] or "", encoding="utf-8")
-                ui.console.print(f"[bold green]✓ Dosya geri yüklendi:[/bold green] {target.name}")
-            else:
-                if target.exists():
-                    target.unlink()
-                ui.console.print(f"[bold green]✓ Oluşturulan dosya silindi:[/bold green] {target.name}")
+            try:
+                if snapshot["existed"]:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(snapshot["old_content"] or "", encoding="utf-8")
+                    ui.console.print(f"[bold green]✓ Dosya geri yüklendi:[/bold green] {target.name}")
+                else:
+                    if target.exists():
+                        target.unlink()
+                    ui.console.print(f"[bold green]✓ Oluşturulan dosya silindi:[/bold green] {target.name}")
+            except OSError as e:
+                ui.console.print(f"[bold red]Geri alma hatası:[/bold red] {e}")
             session_store.save(session)
 
     elif cmd == "/compact":
@@ -387,7 +419,8 @@ def run_interactive_repl(session: Session, auto_approve: bool = False):
         role=config_manager.active_agent,
         tokens=session.total_tokens,
         cost=session.total_cost_usd,
-        session_title=session.title
+        session_title=session.title,
+        tool_count=len(TOOLS_SCHEMA),
     )
 
     completer = QuantroCompleter(project_root)
@@ -398,7 +431,7 @@ def run_interactive_repl(session: Session, auto_approve: bool = False):
         meta = ui._get_workspace_meta(project_root)
         branch_str = f" : {meta['branch']}" if meta['branch'] != "no-git" else ""
         return [
-            ("class:bottom-toolbar", f" {meta['display_path']}{branch_str} │ ⊙ 13 Tools │ {config_manager.active_model} [{role}] │ /help │ ^C: Cancel ")
+            ("class:bottom-toolbar", f" {meta['display_path']}{branch_str} │ ⊙ {len(TOOLS_SCHEMA)} Tools │ {config_manager.active_model} [{role}] │ /help │ ^C: Cancel ")
         ]
 
     def get_prompt_text():
@@ -527,9 +560,10 @@ def main():
             config_manager.active_model = args.model
         if args.agent:
             config_manager.active_agent = args.agent
-        sess = Session(project_dir=str(Path.cwd().resolve()))
+        project_root = Path.cwd().resolve()
+        sess = Session(project_dir=str(project_root))
         engine = AgentEngine(sess, auto_approve=args.auto)
-        engine.run(args.prompt)
+        engine.run(expand_file_mentions(args.prompt, project_root))
         session_store.save(sess)
         sys.exit(0)
 
@@ -558,7 +592,7 @@ def main():
 
     if args.prompt:
         engine = AgentEngine(session, auto_approve=args.auto)
-        engine.run(args.prompt)
+        engine.run(expand_file_mentions(args.prompt, Path(curr_dir)))
         session_store.save(session)
         sys.exit(0)
     else:

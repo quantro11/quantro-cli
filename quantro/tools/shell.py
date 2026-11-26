@@ -5,16 +5,16 @@ and OpenCode-style granular permission enforcement (safe whitelist vs strictly d
 """
 
 import os
-import sys
-import time
 import signal
+import time
 import threading
 import subprocess
 from pathlib import Path
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, List
 from collections import deque
 
 from quantro.config import config_manager
+from quantro import ui
 
 
 class BackgroundJob:
@@ -46,11 +46,24 @@ class BackgroundJob:
     def stop(self) -> bool:
         try:
             if self.is_alive:
-                self.process.terminate()
+                if hasattr(os, "killpg"):
+                    try:
+                        os.killpg(os.getpgid(self.process.pid), signal.SIGTERM)
+                    except ProcessLookupError:
+                        return True
+                else:
+                    self.process.terminate()
                 try:
                     self.process.wait(timeout=3)
                 except subprocess.TimeoutExpired:
-                    self.process.kill()
+                    if hasattr(os, "killpg"):
+                        try:
+                            os.killpg(os.getpgid(self.process.pid), signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                    else:
+                        self.process.kill()
+                    self.process.wait(timeout=2)
                 return True
         except Exception:
             pass
@@ -162,20 +175,18 @@ class ShellTools:
     def _evaluate_security(self, command: str, auto_approve: bool = False) -> tuple[bool, str]:
         """
         Granular security gatekeeper:
-        1. Safe read-only commands (git status, pytest, ls) -> True automatically.
-        2. Strictly dangerous commands (rm, sudo, git push, chmod) -> ALWAYS prompts user.
+        1. Strictly dangerous commands (rm, sudo, git push, chmod, chained shells) -> ALWAYS prompts user.
+        2. Safe single read-only commands (git status, pytest, ls) -> True automatically.
         3. Normal commands -> checks user policy ('allow', 'ask', 'deny').
         """
         cmd_clean = command.strip()
+        if not cmd_clean:
+            return False, "Boş komut çalıştırılamaz."
 
-        # 1. Safe command whitelist check
-        if config_manager.is_safe_command(cmd_clean):
-            return True, "safe_whitelisted"
-
-        # 2. Strictly dangerous check (forces user confirmation even if auto_approve is True)
+        # 1. Strictly dangerous check MUST run BEFORE safe whitelist to prevent chaining bypasses
         if config_manager.is_strictly_dangerous(cmd_clean):
-            print(f"\n[bold red]⚠️  KRİTİK GÜVENLİK UYARISI:[/bold red] Tehlikeli/sistem değiştiren bir komut algılandı:")
-            print(f"  $ {cmd_clean}")
+            ui.console.print("\n[bold red]⚠️  KRİTİK GÜVENLİK UYARISI:[/bold red] Tehlikeli/sistem değiştiren bir komut algılandı:")
+            ui.console.print(f"  $ {cmd_clean}")
             try:
                 choice = input("Bu tehlikeli komut kesinlikle çalıştırılsın mı? [E/H]: ").strip().lower()
             except (KeyboardInterrupt, EOFError):
@@ -185,13 +196,17 @@ class ShellTools:
                 return True, "strictly_approved"
             return False, "Kullanıcı tehlikeli komutu reddetti."
 
+        # 2. Safe read-only command whitelist check (single command, no shell chaining)
+        if config_manager.is_safe_command(cmd_clean):
+            return True, "safe_whitelisted"
+
         # 3. Standard permission check
         policy = "allow" if auto_approve else config_manager.bash_permission
         if policy == "deny":
             return False, "Komut yürütme politikası 'deny' olarak ayarlanmış."
 
         if policy == "ask":
-            print(f"\n[bold yellow]⚡ Kabuk İzni:[/bold yellow] $ {cmd_clean}")
+            ui.console.print(f"\n[bold yellow]⚡ Kabuk İzni:[/bold yellow] $ {cmd_clean}")
             try:
                 choice = input("Çalıştırılsın mı? [[E]vet / [H]ayır / [D]aima]: ").strip().lower()
             except (KeyboardInterrupt, EOFError):
@@ -199,7 +214,7 @@ class ShellTools:
 
             if choice in ("d", "daima"):
                 config_manager.bash_permission = "allow"
-                print("  ↳ Bundan sonraki standart komutlar için izin verildi (Daima).")
+                ui.console.print("  ↳ Bundan sonraki standart komutlar için izin verildi (Daima).")
                 return True, "always_allowed"
             elif choice in ("e", "evet", "y", "yes", ""):
                 return True, "one_time_approved"
@@ -210,7 +225,7 @@ class ShellTools:
 
     def run_bash(self, command: str, auto_approve: bool = False, timeout: int = 120) -> Dict[str, Any]:
         """
-        Executes bash command in real-time streaming mode so UI doesn't freeze.
+        Executes bash command in real-time streaming mode with true non-blocking timeout enforcement.
         """
         cmd_stripped = command.strip()
         allowed, reason = self._evaluate_security(cmd_stripped, auto_approve=auto_approve)
@@ -231,32 +246,41 @@ class ShellTools:
                 stderr=subprocess.STDOUT,
                 text=True,
                 bufsize=1,
-                cwd=str(self.project_root)
+                cwd=str(self.project_root),
+                preexec_fn=os.setsid if hasattr(os, "setsid") else None
             )
 
             output_lines: List[str] = []
-            start_time = time.time()
 
-            # Stream output live if interactive terminal
-            while True:
+            def _drain():
                 if process.stdout:
-                    line = process.stdout.readline()
-                    if line:
+                    for line in iter(process.stdout.readline, ""):
+                        if not line:
+                            break
                         output_lines.append(line)
-                    elif process.poll() is not None:
-                        break
+
+            reader = threading.Thread(target=_drain, daemon=True)
+            reader.start()
+
+            try:
+                exit_code = process.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                if hasattr(os, "killpg"):
+                    try:
+                        os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
                 else:
-                    break
-
-                if time.time() - start_time > timeout:
                     process.kill()
-                    return {
-                        "success": False,
-                        "command": cmd_stripped,
-                        "error": f"Komut zaman aşımına uğradı ({timeout}s sınırını aştı)."
-                    }
+                process.wait(timeout=2)
+                reader.join(timeout=1)
+                return {
+                    "success": False,
+                    "command": cmd_stripped,
+                    "error": f"Komut zaman aşımına uğradı ({timeout}s sınırını aştı)."
+                }
 
-            exit_code = process.poll() or 0
+            reader.join(timeout=2)
             full_output = "".join(output_lines).strip()
 
             return {
@@ -272,10 +296,10 @@ class ShellTools:
                 "error": f"Komut çalıştırma hatası: {str(e)}"
             }
 
-    def run_in_background(self, command: str) -> Dict[str, Any]:
+    def run_in_background(self, command: str, auto_approve: bool = False) -> Dict[str, Any]:
         """Launches a long-running background command like web servers or daemon services."""
         cmd_stripped = command.strip()
-        allowed, reason = self._evaluate_security(cmd_stripped, auto_approve=False)
+        allowed, reason = self._evaluate_security(cmd_stripped, auto_approve=auto_approve)
         if not allowed:
             return {"success": False, "command": cmd_stripped, "aborted": True, "error": reason}
 

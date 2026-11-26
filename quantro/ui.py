@@ -7,14 +7,12 @@ interactive dialogs, conversational message cards, and alternate-screen buffer w
 import os
 import sys
 import atexit
-import platform
 import subprocess
 from pathlib import Path
 from contextlib import contextmanager
 from typing import Dict, Any, List, Optional
 from rich.console import Console
 from rich.panel import Panel
-from rich.syntax import Syntax
 from rich.text import Text
 from rich.table import Table
 from rich.markdown import Markdown
@@ -92,7 +90,7 @@ def _get_workspace_meta(project_root: Path) -> Dict[str, Any]:
 
     file_count = 0
     try:
-        for root, dirs, files in os.walk(project_root):
+        for _root, dirs, files in os.walk(project_root):
             dirs[:] = [d for d in dirs if d not in {".git", "node_modules", "__pycache__", ".venv", ".cache"} and not d.startswith(".")]
             file_count += len([f for f in files if not f.startswith(".")])
             if file_count > 300:
@@ -122,7 +120,8 @@ def render_system_launch(
     role: str = "build",
     tokens: int = 0,
     cost: float = 0.0,
-    session_title: str = "New Session"
+    session_title: str = "New Session",
+    tool_count: int = 15,
 ):
     """
     Renders OpenCode's signature centered home screen inside alternate screen buffer.
@@ -151,7 +150,7 @@ def render_system_launch(
     card_content.append(f"  {meta['display_path']}", style="bold white")
     if meta['branch'] != "no-git":
         card_content.append(f":{meta['branch']}", style="white")
-    card_content.append(" · ⊙ 13 Tools", style="white")
+    card_content.append(f" · ⊙ {tool_count} Tools", style="white")
     model_short = model.split("/")[-1] if "/" in model else model
     card_content.append(f" · {model_short} [{badge}]\n", style="bold white")
 
@@ -333,10 +332,8 @@ def open_agent_dialog(current_agent: str) -> Optional[str]:
         return None
 
     values = [
-        ("build", "build  — Autonomous feature development, refactoring, and bug fixes"),
-        ("plan",  "plan   — Architectural planning and codebase inspection without edits"),
-        ("review","review — Critical code audits, security analysis, and diff review"),
-        ("test",  "test   — Test suite execution, QA assertions, and test generation")
+        (key, f"{key:<6} — {info.get('description', info.get('name', key))}")
+        for key, info in ROLE_DEFINITIONS.items()
     ]
     try:
         choice = radiolist_dialog(

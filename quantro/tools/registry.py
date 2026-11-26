@@ -4,7 +4,7 @@ Unifies file, shell, background jobs, web search/fetch, subagents, and MCP under
 """
 
 from pathlib import Path
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional
 
 from quantro.tools.fs import FileSystemTools
 from quantro.tools.shell import ShellTools
@@ -72,7 +72,8 @@ class ToolExecutor:
             )
         elif name == "run_in_background":
             return self.shell.run_in_background(
-                command=args.get("command", "")
+                command=args.get("command", ""),
+                auto_approve=auto_approve
             )
         elif name == "get_background_logs":
             return self.shell.get_background_logs(
@@ -254,6 +255,17 @@ TOOLS_SCHEMA = [
     {
         "type": "function",
         "function": {
+            "name": "list_background_jobs",
+            "description": "Lists active and recently started background shell processes.",
+            "parameters": {
+                "type": "object",
+                "properties": {}
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "list_files",
             "description": "Scans repository hierarchy, filtering noise and build caches.",
             "parameters": {
@@ -318,7 +330,7 @@ TOOLS_SCHEMA = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "role": {"type": "string", "enum": ["plan", "build", "review", "test"], "description": "Role for the sub-agent."},
+                    "role": {"type": "string", "enum": ["plan", "build", "review", "test", "omni"], "description": "Role for the sub-agent."},
                     "prompt": {"type": "string", "description": "Specific research or task instruction for the sub-agent."},
                     "max_steps": {"type": "integer", "description": "Maximum steps for sub-agent (default: 15)."}
                 },

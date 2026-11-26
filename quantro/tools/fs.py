@@ -5,6 +5,7 @@ Features fuzzy matching, multi_edit transactions, unified diffs, and built-in LS
 
 import ast
 import json
+import re
 import difflib
 from pathlib import Path
 from typing import Dict, Any, Optional, List, Tuple
@@ -37,46 +38,73 @@ def run_syntax_diagnostics(file_path: Path, content: str) -> Optional[str]:
 def fuzzy_find_block(haystack: str, needle: str) -> Optional[Tuple[int, int]]:
     """
     Locates needle in haystack with tolerance for indentation, line-ending, and whitespace differences.
-    Returns (start_char_idx, end_char_idx) in haystack if found, else None.
+    Always returns exact (start_char_idx, end_char_idx) offsets into the original `haystack`.
     """
+    if not needle:
+        return None
+
     # 1. Exact match
     idx = haystack.find(needle)
     if idx != -1:
         return (idx, idx + len(needle))
 
-    # 2. Normalized newline match
-    norm_haystack = haystack.replace("\r\n", "\n")
+    # Build exact char offsets for each line in original haystack (handles CRLF safely)
+    orig_lines = haystack.splitlines(keepends=True)
+    line_offsets: List[int] = [0]
+    for ln in orig_lines:
+        line_offsets.append(line_offsets[-1] + len(ln))
+
+    # 2. Normalized newline match (map back to original offsets)
+    norm_lines = [ln.replace("\r\n", "\n") for ln in orig_lines]
+    norm_haystack = "".join(norm_lines)
     norm_needle = needle.replace("\r\n", "\n")
-    idx = norm_haystack.find(norm_needle)
-    if idx != -1:
-        return (idx, idx + len(norm_needle))
+    norm_idx = norm_haystack.find(norm_needle)
+    if norm_idx != -1:
+        # Map character positions from norm_haystack back to original haystack
+        orig_pos = 0
+        norm_pos = 0
+        start_orig = None
+        end_orig = None
+        norm_end = norm_idx + len(norm_needle)
+        while orig_pos <= len(haystack):
+            if norm_pos == norm_idx and start_orig is None:
+                start_orig = orig_pos
+            if norm_pos == norm_end:
+                end_orig = orig_pos
+                break
+            if orig_pos < len(haystack) - 1 and haystack[orig_pos] == "\r" and haystack[orig_pos + 1] == "\n":
+                orig_pos += 2
+                norm_pos += 1
+            else:
+                orig_pos += 1
+                norm_pos += 1
+        if start_orig is not None and end_orig is not None:
+            return (start_orig, end_orig)
 
-    # 3. Line-by-line whitespace-stripped sequence matching
-    h_lines = norm_haystack.splitlines(keepends=True)
-    n_lines = norm_needle.splitlines(keepends=True)
+    # 3. Line-by-line indentation-tolerant sequence matching
+    n_lines = norm_needle.splitlines()
+    while n_lines and not n_lines[0].strip():
+        n_lines.pop(0)
+    while n_lines and not n_lines[-1].strip():
+        n_lines.pop()
 
-    h_stripped = [l.strip() for l in h_lines]
-    n_stripped = [l.strip() for l in n_lines if l.strip()]
-
-    if not n_stripped:
+    if not n_lines:
         return None
 
-    # Search for subsequence
-    for i in range(len(h_stripped) - len(n_stripped) + 1):
-        window = [l for l in h_stripped[i : i + len(n_stripped)] if l]
-        if window == n_stripped:
-            # Found exact line subsequence ignoring indentation
-            start_pos = sum(len(l) for l in h_lines[:i])
-            end_pos = sum(len(l) for l in h_lines[: i + len(n_stripped)])
-            return (start_pos, end_pos)
+    h_stripped = [ln.strip() for ln in orig_lines]
+    n_stripped = [ln.strip() for ln in n_lines]
+    n_len = len(n_stripped)
 
-    # 4. Levenshtein / SequenceMatcher high similarity matching
-    matcher = difflib.SequenceMatcher(None, h_lines, n_lines)
-    match = matcher.find_longest_match(0, len(h_lines), 0, len(n_lines))
-    if match.size >= len(n_lines) * 0.8:
-        start_pos = sum(len(l) for l in h_lines[: match.a])
-        end_pos = sum(len(l) for l in h_lines[: match.a + match.size])
-        return (start_pos, end_pos)
+    for i in range(len(h_stripped) - n_len + 1):
+        if h_stripped[i : i + n_len] == n_stripped:
+            return (line_offsets[i], line_offsets[i + n_len])
+
+    # 4. Whitespace-collapsed line-sequence matching (tolerates internal spacing drift)
+    h_collapsed = [re.sub(r"\s+", " ", s) for s in h_stripped]
+    n_collapsed = [re.sub(r"\s+", " ", s) for s in n_stripped]
+    for i in range(len(h_collapsed) - n_len + 1):
+        if h_collapsed[i : i + n_len] == n_collapsed:
+            return (line_offsets[i], line_offsets[i + n_len])
 
     return None
 

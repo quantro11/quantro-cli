@@ -47,6 +47,17 @@ classifiers = [
     "Topic :: Software Development :: Quality Assurance"
 ]
 
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0",
+    "ruff>=0.4.0"
+]
+
+[project.urls]
+Homepage = "https://github.com/quantro11/quantro-cli"
+Repository = "https://github.com/quantro11/quantro-cli"
+Issues = "https://github.com/quantro11/quantro-cli/issues"
+
 [project.scripts]
 quantro = "quantro.cli:main"
 

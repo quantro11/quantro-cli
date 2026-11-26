@@ -4,7 +4,7 @@ Discovers, indexes, and loads custom skill definitions from .quantro/skills/ and
 """
 
 from pathlib import Path
-from typing import Dict, Any, List
+from typing import Any, List
 from dataclasses import dataclass
 
 from quantro.config import SKILLS_GLOBAL_DIR

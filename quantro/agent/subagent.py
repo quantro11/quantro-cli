@@ -5,6 +5,7 @@ Spawns temporary isolated agent sessions to explore, research, or test without b
 
 import uuid
 from typing import Dict, Any, Optional
+import httpx
 
 from quantro.session import Session
 from quantro.agent.roles import ROLE_DEFINITIONS
@@ -13,8 +14,9 @@ from quantro.agent.roles import ROLE_DEFINITIONS
 class SubAgentRunner:
     """Runs a dedicated sub-agent in a throwaway session and returns distilled synthesis."""
 
-    def __init__(self, project_dir: str):
+    def __init__(self, project_dir: str, transport: Optional[httpx.BaseTransport] = None):
         self.project_dir = project_dir
+        self.transport = transport
 
     def dispatch(self, role: str, prompt: str, max_steps: int = 15) -> Dict[str, Any]:
         """
@@ -35,7 +37,12 @@ class SubAgentRunner:
             project_dir=self.project_dir
         )
 
-        sub_engine = AgentEngine(sub_session, auto_approve=True)
+        sub_engine = AgentEngine(
+            sub_session,
+            auto_approve=True,
+            role=role_key,
+            transport=self.transport,
+        )
 
         try:
             result_text = sub_engine.run(

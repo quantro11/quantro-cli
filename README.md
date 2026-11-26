@@ -4,9 +4,9 @@
 > Built for developers who live in the terminal. Features live SSE token streaming, `@` fuzzy file referencing, fuzzy code patching, AST syntax diagnostics, background daemon shell, sub-agent isolation, web search, MCP support, granular permissions, and automated Git workflows.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
-[![Version: 2.0.0](https://img.shields.io/badge/version-2.0.0-cyan)](https://github.com/Lennebraha38/quantro-cli)
+[![Version: 2.0.0](https://img.shields.io/badge/version-2.0.0-cyan)](https://github.com/quantro11/quantro-cli)
 [![Python Version](https://img.shields.io/badge/python-3.9%2B-blue)](https://www.python.org/)
-[![Architecture: OpenCode 2.0](https://img.shields.io/badge/architecture-OpenCode%202.0-magenta)](https://github.com/Lennebraha38/quantro-cli)
+[![Architecture: OpenCode 2.0](https://img.shields.io/badge/architecture-OpenCode%202.0-magenta)](https://github.com/quantro11/quantro-cli)
 
 ---
 
@@ -24,20 +24,22 @@ quantro-cli/
     ├── ui.py                   # OpenCode 2.0 visual telemetry, step timeline, live SSE streaming & diffs
     ├── agent/
     │   ├── loop.py             # SSE streaming ReAct loop with Ctrl+C interrupt preservation
-    │   ├── roles.py            # Specialized roles: BUILD, PLAN, REVIEW, TEST
+    │   ├── roles.py            # Specialized roles: BUILD, PLAN, REVIEW, TEST, OMNI
     │   ├── memory.py           # QUANTRO.md project memory, output pruning & auto-compaction
     │   └── subagent.py         # Isolated sub-agent execution (`dispatch_agent`)
     ├── session/
-    │   └── storage.py          # Session persistence (~/.quantro/sessions/<id>.json), resume (-c / -s)
+    │   └── storage.py          # Atomic session persistence (~/.quantro/sessions/<id>.json), resume (-c / -s)
     ├── tools/
     │   ├── fs.py               # Fuzzy edit, multi_edit, unified diffs & AST/LSP syntax diagnostics
-    │   ├── shell.py            # Live output streaming & background daemon manager (run_in_background)
+    │   ├── shell.py            # Live output streaming, timeouts & background daemon manager
     │   ├── search.py           # list_files, grep_search (noise filtering)
     │   ├── web.py              # web_fetch (HTML to Markdown) & web_search (DuckDuckGo integration)
     │   ├── mcp.py              # Model Context Protocol (MCP) JSON-RPC client
-    │   └── registry.py         # Unified tool dispatcher & 13 OpenAI function schemas
+    │   └── registry.py         # Unified tool dispatcher & 15 OpenAI function schemas
     └── skills/
         └── __init__.py         # Custom skills discovery (.quantro/skills & ~/.quantro/skills)
+├── tests/                      # Automated pytest suite covering all modules & security policies
+└── .github/workflows/ci.yml    # GitHub Actions CI (ruff + pytest + CLI smoke on Python 3.10–3.12)
 ```
 
 ---
@@ -84,9 +86,16 @@ quantro-cli/
 ## 🚀 Installation & Usage
 
 ```bash
-git clone https://github.com/Lennebraha38/quantro-cli.git
+git clone https://github.com/quantro11/quantro-cli.git
 cd quantro-cli
 pip install -e .
+```
+
+### Running Tests & Linting
+```bash
+pip install -e ".[dev]"
+ruff check --select E9,F,B quantro tests
+pytest -v
 ```
 
 ### Starting Quantro
@@ -114,7 +123,7 @@ quantro auth -p openrouter -k "sk-or-v1-..."
 | `@<file>` | Fuzzy file reference and context injection |
 | `/commit` | Generate conventional commit from git diff and commit |
 | `/review` | Audit git changes with Senior Reviewer agent |
-| `/agent` | Open interactive agent role selector (`build`, `plan`, `review`, `test`) |
+| `/agent` | Open interactive agent role selector (`build`, `plan`, `review`, `test`, `omni`) |
 | `/model` | Open interactive LLM model & provider selector |
 | `/session` | Open interactive session manager to resume or list sessions |
 | `/init` | Generate repository guide (`QUANTRO.md`) |
@@ -138,4 +147,4 @@ quantro auth -p openrouter -k "sk-or-v1-..."
 
 ## 📄 License
 
-MIT © [Faruk Hilmi Akpinar](https://github.com/Lennebraha38)
+MIT © [Faruk Hilmi Akpinar](https://github.com/quantro11)

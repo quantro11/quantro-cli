@@ -4,14 +4,17 @@ Handles JSON-based persistence of multi-turn sessions, resume capability (-c / -
 """
 
 import os
+import re
 import json
 import uuid
 import time
 from pathlib import Path
 from typing import Dict, Any, List, Optional
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass
 
 from quantro.config import SESSIONS_DIR, config_manager
+
+SAFE_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 @dataclass
@@ -108,16 +111,27 @@ class SessionStore:
         self.dir.mkdir(parents=True, exist_ok=True)
 
     def _file_path(self, session_id: str) -> Path:
-        return self.dir / f"{session_id}.json"
+        if not isinstance(session_id, str) or not SAFE_SESSION_ID_RE.match(session_id):
+            raise ValueError(f"Invalid session_id: {session_id!r}")
+        resolved = (self.dir / f"{session_id}.json").resolve()
+        if resolved.parent != self.dir.resolve():
+            raise ValueError(f"Invalid session path for: {session_id!r}")
+        return resolved
 
     def save(self, session: Session) -> None:
         session.updated_at = time.time()
+        self.dir.mkdir(parents=True, exist_ok=True)
         path = self._file_path(session.id)
-        with open(path, "w", encoding="utf-8") as f:
+        tmp_path = path.with_suffix(".json.tmp")
+        with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(session.to_dict(), f, indent=2, ensure_ascii=False)
+        os.replace(tmp_path, path)
 
     def load(self, session_id: str) -> Optional[Session]:
-        path = self._file_path(session_id)
+        try:
+            path = self._file_path(session_id)
+        except ValueError:
+            return None
         if not path.exists():
             return None
         try:
@@ -165,7 +179,10 @@ class SessionStore:
         return results
 
     def delete(self, session_id: str) -> bool:
-        path = self._file_path(session_id)
+        try:
+            path = self._file_path(session_id)
+        except ValueError:
+            return False
         if path.exists():
             path.unlink()
             return True

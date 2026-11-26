@@ -3,7 +3,9 @@ Quantro 2.0 Configuration & Permissions System
 Manages provider credentials, model registry, granular permission policies, MCP servers, and system paths.
 """
 
+import copy
 import os
+import re
 import json
 from pathlib import Path
 from typing import Dict, Any, Optional, List
@@ -70,11 +72,20 @@ SAFE_READ_COMMANDS = {
     "npm test", "bun test", "ruff check", "flake8", "mypy"
 }
 
-STRICT_DANGEROUS_COMMANDS = {
-    "rm", "rmdir", "sudo", "git push", "git reset --hard", "git clean",
-    "chmod", "chown", "dd", "mkfs", "kill", "pkill", "killall",
-    "shutdown", "reboot", "poweroff"
+STRICT_DANGEROUS_TOKENS = {
+    "rm", "rmdir", "sudo", "su", "chmod", "chown", "dd", "mkfs",
+    "kill", "pkill", "killall", "shutdown", "reboot", "poweroff"
 }
+
+STRICT_DANGEROUS_PHRASES = (
+    "git push",
+    "git reset --hard",
+    "git clean",
+)
+
+STRICT_DANGEROUS_COMMANDS = STRICT_DANGEROUS_TOKENS | set(STRICT_DANGEROUS_PHRASES)
+
+SHELL_META_RE = re.compile(r"[;&|`><\r\n]|\$\(")
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "version": "2.0.0",
@@ -120,28 +131,36 @@ class ConfigManager:
     def _load(self) -> Dict[str, Any]:
         """Loads configuration from disk or initializes defaults."""
         if not self.config_path.exists():
-            data = DEFAULT_CONFIG.copy()
+            data = copy.deepcopy(DEFAULT_CONFIG)
             self._save_raw(data)
             return data
 
         try:
             with open(self.config_path, "r", encoding="utf-8") as f:
                 loaded = json.load(f)
-                merged = DEFAULT_CONFIG.copy()
-                for key, val in loaded.items():
-                    if isinstance(val, dict) and key in merged and isinstance(merged[key], dict):
-                        merged[key].update(val)
-                    else:
-                        merged[key] = val
+                merged = copy.deepcopy(DEFAULT_CONFIG)
+                if isinstance(loaded, dict):
+                    for key, val in loaded.items():
+                        if isinstance(val, dict) and key in merged and isinstance(merged[key], dict):
+                            merged[key].update(val)
+                        else:
+                            merged[key] = val
                 return merged
         except Exception:
-            return DEFAULT_CONFIG.copy()
+            return copy.deepcopy(DEFAULT_CONFIG)
 
     def _save_raw(self, data: Dict[str, Any]) -> None:
-        """Writes configuration dictionary to disk."""
+        """Writes configuration dictionary atomically to disk with private permissions."""
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.config_path, "w", encoding="utf-8") as f:
+        tmp_path = self.config_path.with_suffix(".json.tmp")
+        with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2, ensure_ascii=False)
+        os.replace(tmp_path, self.config_path)
+        if os.name == "posix":
+            try:
+                os.chmod(self.config_path, 0o600)
+            except OSError:
+                pass
 
     def save(self) -> None:
         """Persists in-memory config to disk."""
@@ -199,24 +218,39 @@ class ConfigManager:
         return self.config.get("mcp_servers", {})
 
     def is_safe_command(self, cmd: str) -> bool:
-        """Checks if command matches safe read-only patterns."""
+        """Checks if command matches safe read-only patterns without shell chaining or redirection."""
+        if not self.config.get("permissions", {}).get("safe_whitelist_auto", True):
+            return False
         cmd_clean = cmd.strip()
-        first_token = cmd_clean.split()[0] if cmd_clean.split() else ""
+        if not cmd_clean or SHELL_META_RE.search(cmd_clean):
+            return False
+        if self.is_strictly_dangerous(cmd_clean):
+            return False
         for safe in SAFE_READ_COMMANDS:
             if cmd_clean == safe or cmd_clean.startswith(safe + " "):
                 return True
         return False
 
     def is_strictly_dangerous(self, cmd: str) -> bool:
-        """Checks if command contains dangerous mutating primitives."""
+        """Checks if command contains dangerous mutating primitives across chained segments."""
         cmd_clean = cmd.strip()
-        tokens = cmd_clean.replace(";", " ").replace("&&", " ").replace("|", " ").split()
-        for tok in tokens:
-            if tok in STRICT_DANGEROUS_COMMANDS:
-                return True
-        if "curl" in tokens and "bash" in tokens:
-            return True
-        if "wget" in tokens and "sh" in tokens:
+        if not cmd_clean:
+            return False
+        segments = re.split(r"(?:&&|\|\||[;|\r\n])+", cmd_clean)
+        all_tokens: List[str] = []
+        for seg in segments:
+            norm = " ".join(seg.strip().split())
+            if not norm:
+                continue
+            for phrase in STRICT_DANGEROUS_PHRASES:
+                if norm == phrase or norm.startswith(phrase + " ") or f" {phrase}" in norm:
+                    return True
+            seg_tokens = [tok.lstrip("$(").rstrip(")") for tok in norm.split()]
+            all_tokens.extend(seg_tokens)
+            for tok in seg_tokens:
+                if tok in STRICT_DANGEROUS_TOKENS:
+                    return True
+        if ("curl" in all_tokens or "wget" in all_tokens) and ("bash" in all_tokens or "sh" in all_tokens):
             return True
         return False
 

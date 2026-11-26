@@ -3,6 +3,7 @@ Quantro Web Access Tooling
 Provides web_fetch (HTML to Markdown converter) and web_search (online documentation/web search).
 """
 
+import html as html_lib
 import re
 import urllib.parse
 from typing import Dict, Any, List
@@ -29,12 +30,12 @@ def html_to_markdown(html_text: str) -> str:
     cleaned = re.sub(r"<a[^>]*href=[\"'](.*?)[\"'][^>]*>(.*?)</a>", r"[\2](\1)", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"<br\s*/?>", "\n", cleaned, flags=re.IGNORECASE)
 
-    # Strip remaining HTML tags
-    text = re.sub(r"<[^>]+>", " ", cleaned)
+    # Strip remaining HTML tags and decode HTML entities
+    text = html_lib.unescape(re.sub(r"<[^>]+>", " ", cleaned))
 
     # Normalize whitespace
     lines = [re.sub(r"\s+", " ", line).strip() for line in text.splitlines()]
-    compacted = "\n".join(l for l in lines if l)
+    compacted = "\n".join(line for line in lines if line)
     return compacted
 
 
@@ -43,8 +44,9 @@ class WebTools:
 
     def web_fetch(self, url: str) -> Dict[str, Any]:
         """Fetches URL and returns readable Markdown content."""
-        if not (url.startswith("http://") or url.startswith("https://")):
-            return {"success": False, "error": "URL must start with http:// or https://"}
+        parsed = urllib.parse.urlparse(url.strip())
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            return {"success": False, "error": "URL must be a valid http:// or https:// address"}
 
         headers = {"User-Agent": USER_AGENT}
         try:
@@ -76,8 +78,10 @@ class WebTools:
 
     def web_search(self, query: str, max_results: int = 5) -> Dict[str, Any]:
         """Performs web search via DuckDuckGo and returns top results with summaries."""
+        if not query or not query.strip():
+            return {"success": False, "error": "Search query cannot be empty"}
         headers = {"User-Agent": USER_AGENT}
-        encoded = urllib.parse.quote_plus(query)
+        encoded = urllib.parse.quote_plus(query.strip())
         url = f"https://html.duckduckgo.com/html/?q={encoded}"
 
         try:
@@ -93,17 +97,20 @@ class WebTools:
             # Extract result blocks
             blocks = re.findall(r'<div class="result__body">(.*?)</div>\s*</div>', html, re.DOTALL)
             for block in blocks[:max_results]:
-                title_match = re.search(r'<a class="result__url"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', block, re.DOTALL)
-                snippet_match = re.search(r'<a class="result__snippet"[^>]*>(.*?)</a>', block, re.DOTALL)
+                title_match = (
+                    re.search(r'<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', block, re.DOTALL)
+                    or re.search(r'<a[^>]*class="result__url"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', block, re.DOTALL)
+                )
+                snippet_match = re.search(r'<a[^>]*class="result__snippet"[^>]*>(.*?)</a>', block, re.DOTALL)
 
-                raw_url = title_match.group(1) if title_match else ""
+                raw_url = html_lib.unescape(title_match.group(1)) if title_match else ""
                 # Parse redirect url if duckduckgo uddg parameter exists
                 if "uddg=" in raw_url:
                     parsed_q = urllib.parse.parse_qs(urllib.parse.urlparse(raw_url).query)
                     raw_url = parsed_q.get("uddg", [raw_url])[0]
 
-                raw_title = re.sub(r"<[^>]+>", "", title_match.group(2)).strip() if title_match else "No title"
-                raw_snippet = re.sub(r"<[^>]+>", "", snippet_match.group(1)).strip() if snippet_match else ""
+                raw_title = html_lib.unescape(re.sub(r"<[^>]+>", "", title_match.group(2))).strip() if title_match else "No title"
+                raw_snippet = html_lib.unescape(re.sub(r"<[^>]+>", "", snippet_match.group(1))).strip() if snippet_match else ""
 
                 if raw_url:
                     results.append({
